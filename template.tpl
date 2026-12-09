@@ -13,7 +13,7 @@ ___INFO___
   "id": "cvt_temp_public_id",
   "version": 1,
   "securityGroups": [],
-  "displayName": "Data Manager API Conversions by Addingwell",
+  "displayName": "Data Manager API Conversions by Woptimo (Addingwell fork)",
   "brand": {
     "id": "brand_dummy",
     "displayName": "Addingwell",
@@ -836,6 +836,105 @@ ___TEMPLATE_PARAMETERS___
         "valueHint": "{{Firestore Reader by Addingwell}}"
       }
     ]
+  },
+  {
+    "displayName": "BigQuery Export",
+    "name": "bigQueryGroup",
+    "groupStyle": "ZIPPY_CLOSED",
+    "type": "GROUP",
+    "subParams": [
+      {
+        "type": "CHECKBOX",
+        "name": "enableBigQuery",
+        "checkboxText": "Save to BigQuery",
+        "simpleValueType": true,
+        "help": "If enabled, the Data Manager API request payload is saved to BigQuery (success and failure)."
+      },
+      {
+        "type": "TEXT",
+        "name": "bigQueryProjectId",
+        "displayName": "BigQuery Project ID",
+        "simpleValueType": true,
+        "enablingConditions": [
+          {
+            "paramName": "enableBigQuery",
+            "paramValue": true,
+            "type": "EQUALS"
+          }
+        ],
+        "valueValidators": [
+          {
+            "type": "NON_EMPTY"
+          }
+        ],
+        "help": "Google Cloud Project ID where the BigQuery dataset is located."
+      },
+      {
+        "type": "TEXT",
+        "name": "bigQueryDatasetId",
+        "displayName": "BigQuery Dataset ID",
+        "simpleValueType": true,
+        "enablingConditions": [
+          {
+            "paramName": "enableBigQuery",
+            "paramValue": true,
+            "type": "EQUALS"
+          }
+        ],
+        "valueValidators": [
+          {
+            "type": "NON_EMPTY"
+          }
+        ],
+        "help": "BigQuery dataset where the table is located."
+      },
+      {
+        "type": "TEXT",
+        "name": "bigQueryTableId",
+        "displayName": "BigQuery Table ID",
+        "simpleValueType": true,
+        "enablingConditions": [
+          {
+            "paramName": "enableBigQuery",
+            "paramValue": true,
+            "type": "EQUALS"
+          }
+        ],
+        "valueValidators": [
+          {
+            "type": "NON_EMPTY"
+          }
+        ],
+        "help": "BigQuery table name where event data will be inserted. The table must exist and have a compatible schema."
+      },
+      {
+        "type": "TEXT",
+        "name": "bigQueryTagName",
+        "displayName": "Tag name (optional)",
+        "simpleValueType": true,
+        "enablingConditions": [
+          {
+            "paramName": "enableBigQuery",
+            "paramValue": true,
+            "type": "EQUALS"
+          }
+        ],
+        "help": "Optional label to identify this tag in BigQuery (e.g. tag name in GTM). Stored in the tag_name column if the table has it."
+      },
+      {
+        "type": "LABEL",
+        "name": "bigQuerySchemaLabel",
+        "displayName": "BigQuery Table Schema:\u003cbr\u003e\u003cbr\u003e\u003cb\u003eRequired fields (always present):\u003c/b\u003e\u003cbr\u003e- \u003ccode\u003eevent_name\u003c/code\u003e: STRING - Event name sent to Data Manager API\u003cbr\u003e- \u003ccode\u003eevent_id\u003c/code\u003e: STRING - Deduplication / transaction id when available\u003cbr\u003e- \u003ccode\u003etimestamp\u003c/code\u003e: TIMESTAMP - Timestamp when data was saved to BigQuery\u003cbr\u003e- \u003ccode\u003edestination_url\u003c/code\u003e: STRING - Data Manager API endpoint called\u003cbr\u003e- \u003ccode\u003ejson_data\u003c/code\u003e: STRING - JSON string of the complete POST body\u003cbr\u003e- \u003ccode\u003eresponse_status_code\u003c/code\u003e: INTEGER - HTTP status returned by Data Manager API\u003cbr\u003e\u003cbr\u003e\u003cb\u003eOptional fields:\u003c/b\u003e\u003cbr\u003e- \u003ccode\u003etag_name\u003c/code\u003e: STRING - Optional tag name filled manually in the tag configuration\u003cbr\u003e\u003cbr\u003e\u003cb\u003eTable creation SQL:\u003c/b\u003e\u003cbr\u003e\u003ccode\u003eCREATE TABLE `projet.raw_data_sgtm.sgtm_data_manager_api` (\u003cbr\u003e  event_name STRING,\u003cbr\u003e  event_id STRING,\u003cbr\u003e  timestamp TIMESTAMP,\u003cbr\u003e  destination_url STRING,\u003cbr\u003e  json_data STRING,\u003cbr\u003e  response_status_code INTEGER,\u003cbr\u003e  tag_name STRING\u003cbr\u003e) PARTITION BY TIMESTAMP_TRUNC(timestamp, DAY);\u003c/code\u003e",
+        "enablingConditions": [
+          {
+            "paramName": "enableBigQuery",
+            "paramValue": true,
+            "type": "EQUALS"
+          }
+        ]
+      }
+    ],
+    "help": "Configure BigQuery export to save Data Manager API hits for analytics and backup."
   }
 ]
 
@@ -856,6 +955,7 @@ const getTimestampMillis = require('getTimestampMillis');
 const Math = require('Math');
 const createRegex = require('createRegex');
 const Object = require('Object');
+const BigQuery = require('BigQuery');
 /* ============================================================
    Campaign Data
 ============================================================ */
@@ -1391,6 +1491,38 @@ const auth = getGoogleAuth({
   ]
 });
 
+function saveToBigQuery(statusCode) {
+  if (data.enableBigQuery && data.bigQueryProjectId && data.bigQueryDatasetId && data.bigQueryTableId) {
+    const connectionInfo = {
+      projectId: data.bigQueryProjectId,
+      datasetId: data.bigQueryDatasetId,
+      tableId: data.bigQueryTableId
+    };
+
+    const bqRow = {};
+    bqRow.event_name = event.eventName;
+    bqRow.event_id = event.transactionId || eventData.event_id;
+    bqRow.timestamp = formatTimestampToISO(getTimestampMillis());
+    bqRow.destination_url = apiEndpoint;
+    bqRow.json_data = JSON.stringify(requestParams);
+    bqRow.response_status_code = statusCode;
+    if (data.bigQueryTagName) {
+      bqRow.tag_name = data.bigQueryTagName;
+    }
+
+    const bqOptions = {
+      ignoreUnknownValues: true,
+      skipInvalidRows: false
+    };
+
+    BigQuery.insert(connectionInfo, [bqRow], bqOptions, function() {
+      log('BigQuery insert success: ' + data.bigQueryProjectId + '.' + data.bigQueryDatasetId + '.' + data.bigQueryTableId);
+    }, function(error) {
+      log('BigQuery insert error: ' + JSON.stringify(error));
+    });
+  }
+}
+
 sendHttpRequest(
   apiEndpoint,
   {
@@ -1400,6 +1532,7 @@ sendHttpRequest(
   },
   JSON.stringify(requestParams)
 ).then((result) => {
+  saveToBigQuery(result.statusCode);
   if (result.statusCode >= 200 && result.statusCode < 300) {
     data.gtmOnSuccess();
   } else {
@@ -1612,6 +1745,67 @@ ___SERVER_PERMISSIONS___
           "value": {
             "type": 1,
             "string": "debug"
+          }
+        }
+      ]
+    },
+    "clientAnnotations": {
+      "isEditedByUser": true
+    },
+    "isRequired": true
+  },
+  {
+    "instance": {
+      "key": {
+        "publicId": "access_bigquery",
+        "versionId": "1"
+      },
+      "param": [
+        {
+          "key": "allowedTables",
+          "value": {
+            "type": 2,
+            "listItem": [
+              {
+                "type": 3,
+                "mapKey": [
+                  {
+                    "type": 1,
+                    "string": "projectId"
+                  },
+                  {
+                    "type": 1,
+                    "string": "datasetId"
+                  },
+                  {
+                    "type": 1,
+                    "string": "tableId"
+                  },
+                  {
+                    "type": 1,
+                    "string": "operation"
+                  }
+                ],
+                "mapValue": [
+                  {
+                    "type": 1,
+                    "string": "*"
+                  },
+                  {
+                    "type": 1,
+                    "string": "*"
+                  },
+                  {
+                    "type": 1,
+                    "string": "*"
+                  },
+                  {
+                    "type": 1,
+                    "string": "write"
+                  }
+                ]
+              }
+            ]
           }
         }
       ]
@@ -1973,4 +2167,4 @@ ___NOTES___
 
 Created on 15/01/2026, 11:34:49
 
-
+Woptimo fork: optional BigQuery hit logging (enableBigQuery).
